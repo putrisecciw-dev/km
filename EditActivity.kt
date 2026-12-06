@@ -41,6 +41,15 @@ class EditActivity : Activity() {
             LinearLayout.LayoutParams(0, -2, 1f))
 
         btn("+ Tambah") { addButton() }
+        btn("Hapus") {
+            if (selected in 0 until arr.length()) {
+                val list = (0 until arr.length()).filter { it != selected }
+                val n = JSONArray()
+                list.forEach { n.put(arr.getJSONObject(it)) }
+                arr = n; data.put("buttons", arr); selected = -1
+                canvasView.invalidate()
+            }
+        }
         btn("Simpan") { LayoutStore.save(this, data); finish() }
         btn("Batal") { finish() }
 
