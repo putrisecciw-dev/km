@@ -35,18 +35,19 @@ struct __attribute__((packed)) profhdr {
     uint32_t w;
 };
 
-static struct btn prof[MAXBTN];
-static int   nprof;
-static float sens = 1.0f, accel = 0.30f;
-
 struct slot {
-    int       tracking;   /* -1 = bebas */
-    int       btn;        /* index tombol, -1 = bukan milik kita */
-    int       stolen;     /* jari asli merebut slot ini */
+    int       tracking;
+    int       btn;
+    int       stolen;
+    int       is_aim;
     double    bx, by;
     float     base_p, amp;
     long long next;
 };
+
+static struct btn prof[MAXBTN];
+static int   nprof;
+static float sens = 1.0f, accel = 0.30f;
 
 static struct slot slots[NSLOT];
 static int    real_tid[NSLOT];
@@ -54,11 +55,10 @@ static float  real_x[NSLOT], real_y[NSLOT];
 
 static int  tfd_r = -1, tfd_w = -1, kfd = -1, mfd = -1;
 static int  maxx, maxy, maxp, maxs, maxslot = 9, scrw = 1080;
-static int  tidc, cur_slot, running = 1, grabbing = 1;
+static int  tidc, cur_slot, running = 1;
 static float aimx, aimy, afx, afy;
 static int  aim_active = -1;
 
-/* ---------------- util ---------------- */
 static void msleep(long ms) {
     struct timespec t = { ms / 1000, (ms % 1000) * 1000000L };
     nanosleep(&t, NULL);
@@ -83,7 +83,6 @@ static int clampi(int v, int lo, int hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-/* ---------------- tulis event ---------------- */
 static void ev(int type, int code, int val) {
     struct input_event e;
     memset(&e, 0, sizeof e);
@@ -102,7 +101,6 @@ static void status(uint8_t op, uint8_t idx) {
     if (write(1, f, 2) < 0) { }
 }
 
-/* ---------------- slot ---------------- */
 static int alloc_slot(void) {
     for (int s = maxslot; s > maxslot / 2; s--) {
         if (real_tid[s] >= 0) continue;
@@ -112,7 +110,6 @@ static int alloc_slot(void) {
     return -1;
 }
 
-/* ---------------- tekan ---------------- */
 static void press(int bi) {
     struct btn *b = &prof[bi];
     if (b->type != T_AIM) {
@@ -135,6 +132,7 @@ static void press(int bi) {
     slots[s].tracking = TID_BASE + (tidc++ % TID_SPAN);
     slots[s].btn      = bi;
     slots[s].stolen   = 0;
+    slots[s].is_aim   = (b->type == T_AIM);
     slots[s].bx = x;
     slots[s].by = y;
     slots[s].base_p = bp;
@@ -151,16 +149,21 @@ static void press(int bi) {
     msleep(2 + rand() % 3);
     presv((int)(full * 1.03f)); syn();
 
-    slots[s].next = now_ms() + 40 + rand() % 25;
+    slots[s].next = now_ms() + (slots[s].is_aim ? 1000 : 40 + rand() % 25);
     status('D', (uint8_t)bi);
 }
 
-/* ---------------- tahan: tremor ---------------- */
 static void tick(int s) {
     struct slot *st = &slots[s];
     if (st->tracking < 0 || st->btn < 0 || st->stolen) return;
 
     long long t = now_ms();
+
+    if (st->is_aim) {
+        st->next = t + 1000;
+        return;
+    }
+
     float tx = sinf((float)t / 21.0f) * st->amp * 0.55f + gauss() * st->amp * 0.5f;
     float ty = cosf((float)t / 34.0f) * st->amp * 0.40f + gauss() * st->amp * 0.4f;
 
@@ -172,7 +175,6 @@ static void tick(int s) {
     st->next = t + 30 + rand() % 30;
 }
 
-/* ---------------- lepas ---------------- */
 static void release(int s) {
     struct slot *st = &slots[s];
     if (st->tracking < 0) return;
@@ -192,9 +194,9 @@ static void release(int s) {
     st->tracking = -1;
     st->btn = -1;
     st->stolen = 0;
+    st->is_aim = 0;
 }
 
-/* ---------------- perbaiki slot yang direbut jari asli ---------------- */
 static void fix_steal(int s) {
     int tid = real_tid[s];
     int bi  = slots[s].btn;
@@ -202,6 +204,7 @@ static void fix_steal(int s) {
     slots[s].stolen = 0;
     slots[s].tracking = -1;
     slots[s].btn = -1;
+    slots[s].is_aim = 0;
 
     if (tid >= 0) {
         sl(s);
@@ -215,7 +218,6 @@ static void fix_steal(int s) {
     if (bi >= 0) press(bi);
 }
 
-/* ---------------- aim (mouse REL) ---------------- */
 static void aim_delta(int dx, int dy) {
     if (aim_active < 0) return;
     float f = 0.16f + accel;
@@ -234,7 +236,6 @@ static void aim_delta(int dx, int dy) {
     syn();
 }
 
-/* ---------------- handler input ---------------- */
 static void touch_event(const struct input_event *e) {
     if (e->type != EV_ABS) return;
 
@@ -244,7 +245,7 @@ static void touch_event(const struct input_event *e) {
     }
     if (e->code == ABS_MT_TRACKING_ID) {
         int v = e->value;
-        if (v >= TID_BASE) return;                  /* gema milik kita */
+        if (v >= TID_BASE) return;
         if (v >= 0) {
             real_tid[cur_slot] = v;
             real_x[cur_slot] = 0;
@@ -279,13 +280,14 @@ static void key_event(const struct input_event *e) {
                 int s = alloc_slot();
                 if (s < 0) return;
                 aim_active = s;
-                slots[s].tracking = TID_BASE + (tidc++ % TID_SPAN);
-                slots[s].btn = i;
-                slots[s].base_p = 0.55f;
-                slots[s].amp = 0.9f;
                 aimx = prof[i].nx * maxx;
                 aimy = prof[i].ny * maxy;
                 afx = afy = 0;
+                slots[s].amp = 0.9f;
+                slots[s].is_aim = 1;
+                slots[s].base_p = 0.55f;
+                slots[s].tracking = TID_BASE + (tidc++ % TID_SPAN);
+                slots[s].btn = i;
                 sl(s);
                 ev(EV_ABS, ABS_MT_TRACKING_ID, slots[s].tracking);
                 posv((int)aimx, (int)aimy);
@@ -293,6 +295,7 @@ static void key_event(const struct input_event *e) {
                 presv((int)(maxp * 0.40f)); syn();
                 msleep(3);
                 presv((int)(maxp * 0.55f)); syn();
+                slots[s].next = now_ms() + 1000;
                 status('D', (uint8_t)i);
             } else if (prof[i].type == T_HOLD) {
                 press(i);
@@ -321,7 +324,6 @@ static void drain(int fd, int is_touch) {
     }
 }
 
-/* ---------------- discovery ---------------- */
 static int try_touch(const char *path) {
     int fd = open(path, O_RDONLY | O_NONBLOCK);
     if (fd < 0) return -1;
@@ -340,6 +342,8 @@ static int try_touch(const char *path) {
     maxs = (ioctl(fd, EVIOCGABS(ABS_MT_TOUCH_MAJOR), &ai) == 0) ? ai.maximum : 0;
     if (ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &ai) == 0 && ai.maximum > 0) maxslot = ai.maximum;
     if (maxslot > NSLOT - 1) maxslot = NSLOT - 1;
+    if (maxslot < 1) maxslot = 1;
+    if (maxx <= 0 || maxy <= 0) { close(fd); return -1; }
 
     tfd_w = open(path, O_WRONLY);
     if (tfd_w < 0) { close(fd); return -1; }
@@ -354,7 +358,7 @@ static int try_keyboard(const char *path) {
     memset(kb, 0, sizeof kb);
     if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof kb), kb) < 0) { close(fd); return -1; }
     if (!(kb[KEY_A / 8] & (1 << (KEY_A % 8)))) { close(fd); return -1; }
-    if (grabbing && ioctl(fd, EVIOCGRAB, 1) < 0) { close(fd); return -1; }
+    if (ioctl(fd, EVIOCGRAB, 1) < 0) { close(fd); return -1; }
     return fd;
 }
 
@@ -365,12 +369,20 @@ static int try_mouse(const char *path) {
     memset(rb, 0, sizeof rb);
     if (ioctl(fd, EVIOCGBIT(EV_REL, sizeof rb), rb) < 0) { close(fd); return -1; }
     if (!(rb[REL_X / 8] & (1 << (REL_X % 8)))) { close(fd); return -1; }
-    if (grabbing) ioctl(fd, EVIOCGRAB, 1);
+    unsigned long kb[(KEY_MAX / 8) + 2];
+    memset(kb, 0, sizeof kb);
+    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof kb), kb) >= 0 &&
+        (kb[KEY_A / 8] & (1 << (KEY_A % 8)))) { close(fd); return -1; }
+    if (ioctl(fd, EVIOCGRAB, 1) < 0) { close(fd); return -1; }
     return fd;
 }
 
 static void discover(void) {
-    for (int i = 0; i < NSLOT; i++) { slots[i].tracking = -1; slots[i].btn = -1; real_tid[i] = -1; }
+    for (int i = 0; i < NSLOT; i++) {
+        slots[i].tracking = -1;
+        slots[i].btn = -1;
+        real_tid[i] = -1;
+    }
     char p[64];
     for (int i = 0; i < MAXDEV && tfd_r < 0; i++) {
         snprintf(p, sizeof p, "/dev/input/event%d", i);
@@ -386,7 +398,6 @@ static void discover(void) {
     }
 }
 
-/* ---------------- perintah dari app ---------------- */
 static void read_cmd(void) {
     uint8_t op;
     if (read(0, &op, 1) != 1) { running = 0; return; }
@@ -394,7 +405,8 @@ static void read_cmd(void) {
         struct profhdr h;
         if (read(0, &h, sizeof h) != sizeof h) return;
         nprof = h.n > MAXBTN ? MAXBTN : h.n;
-        sens = h.sens; accel = h.accel;
+        sens = h.sens;
+        accel = h.accel;
         if (h.w) scrw = (int)h.w;
         for (int i = 0; i < nprof; i++)
             if (read(0, &prof[i], sizeof prof[i]) != sizeof prof[i]) return;
@@ -414,7 +426,6 @@ int main(void) {
     discover();
     if (tfd_r < 0 || tfd_w < 0) { status('E', 1); return 1; }
     if (kfd < 0) { status('E', 2); return 2; }
-
     status('R', 0);
 
     struct pollfd pfd[4];
