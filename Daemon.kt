@@ -11,22 +11,29 @@ class Daemon(private val ctx: Context) {
 
     private var proc: Process? = null
     var onStatus: ((Char, Int) -> Unit)? = null
-    val dir = "/data/local/tmp/km"
 
-    fun install(): Boolean {
+    private val dir = "/data/local/tmp/km"
+    private val bin = "$dir/kmd"
+
+    fun install(): String? {
         val src = File(ctx.applicationInfo.nativeLibraryDir, "libkmd.so")
-        if (!src.exists()) return false
+        if (!src.exists()) return "libkmd.so tidak ada (ABI ${android.os.Build.SUPPORTED_ABIS[0]} tidak didukung)"
+
         val p = Shizuku.newProcess(
             arrayOf("sh", "-c",
-                "mkdir -p $dir && cp '${src.absolutePath}' $dir/kmd && chmod 700 $dir/kmd"),
+                "mkdir -p $dir && cp '${src.absolutePath}' $bin && chmod 700 $bin && ls -l $bin"),
             null, null
         )
-        return p.waitFor() == 0
+        val out = p.inputStream.bufferedReader().readText()
+        val code = p.waitFor()
+        if (code != 0) return "salin gagal (exit $code)"
+        if (!out.contains("kmd")) return "binary tidak terpasang"
+        return null
     }
 
     fun start(layout: JSONObject) {
         stop()
-        val p = Shizuku.newProcess(arrayOf("$dir/kmd"), null, null)
+        val p = Shizuku.newProcess(arrayOf(bin), null, null)
         proc = p
 
         val w = ctx.resources.displayMetrics.widthPixels
