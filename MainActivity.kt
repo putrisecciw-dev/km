@@ -1,92 +1,157 @@
 package com.kamu.km
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import rikka.shizuku.Shizuku
+import java.io.File
 
 class MainActivity : Activity() {
 
-    private lateinit var daemon: Daemon
-    private lateinit var status: TextView
+    private var daemon: Daemon? = null
+    private var status: TextView? = null
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        daemon = Daemon(this)
+        installCrashHandler()
+        try {
+            buildUi()
+        } catch (e: Throwable) {
+            showCrash("onCreate", e)
+        }
+    }
+
+    private fun installCrashHandler() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching {
+                val f = File(getExternalFilesDir(null) ?: filesDir, "crash.txt")
+                f.writeText("${BuildConfig.VERSION_NAME} / API ${Build.VERSION.SDK_INT}\n" +
+                    Log.getStackTraceString(e))
+            }
+            prev?.uncaughtException(t, e)
+        }
+    }
+
+    private fun showCrash(where: String, e: Throwable) {
+        val trace = "GAGAL di $where\n\n" + Log.getStackTraceString(e)
+        val tv = TextView(this).apply {
+            setTextColor(0xFFFF6E6E.toInt())
+            textSize = 11f
+            text = trace
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 96, 32, 32)
+        }
+        root.addView(tv, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(Button(this).apply {
+            text = "Salin trace"
+            setOnClickListener {
+                (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                    .setPrimaryClip(ClipData.newPlainText("crash", trace))
+            }
+        })
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    private fun buildUi() {
+        val d = Daemon(this)
+        daemon = d
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 96, 48, 48)
         }
-        status = TextView(this).apply {
-            setTextColor(0xFF35F0C0.toInt()); textSize = 13f
-            text = "1) beri izin  2) susun layout  3) mulai"
+        val st = TextView(this).apply {
+            setTextColor(0xFF35F0C0.toInt())
+            textSize = 13f
+            text = "versi ${BuildConfig.VERSION_NAME} • API ${Build.VERSION.SDK_INT}\n" +
+                   "1) izin  2) layout  3) mulai"
         }
+        status = st
 
         fun add(label: String, act: () -> Unit) =
             root.addView(Button(this).apply { text = label; setOnClickListener { act() } })
 
         add("1. Beri izin") {
-            if (!Settings.canDrawOverlays(this))
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")))
-            if (Build.VERSION.SDK_INT >= 33)
-                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
-            if (Shizuku.isPreV11() || Shizuku.checkSelfPermission() != 0)
-                Shizuku.requestPermission(0)
-            status.text = "setelah semua izin diberikan, kembali ke sini"
+            runCatching {
+                if (!Settings.canDrawOverlays(this))
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")))
+                if (Build.VERSION.SDK_INT >= 33)
+                    requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+                if (!Shizuku.pingBinder() || Shizuku.isPreV11()) {
+                    st.text = "Shizuku belum aktif — buka Shizuku dulu"
+                    return@runCatching
+                }
+                if (Shizuku.checkSelfPermission() != 0) Shizuku.requestPermission(0)
+                st.text = "izin diproses"
+            }.onFailure { showCrash("izin", it) }
         }
 
         add("2. Susun layout") {
-            if (!Settings.canDrawOverlays(this)) { status.text = "izin overlay belum ada"; return@add }
-            startActivity(Intent(this, EditActivity::class.java))
+            runCatching {
+                if (!Settings.canDrawOverlays(this)) { st.text = "izin overlay belum ada"; return@runCatching }
+                startActivity(Intent(this, EditActivity::class.java))
+            }.onFailure { showCrash("editor", it) }
         }
 
         add("3. Mulai") {
-            if (!Shizuku.pingBinder()) { status.text = "Shizuku belum jalan"; return@add }
-            val layout = LayoutStore.load(this)
-            if ((layout.optJSONArray("buttons")?.length() ?: 0) == 0) {
-                status.text = "layout masih kosong"; return@add
-            }
-            if (!daemon.install()) { status.text = "gagal memasang daemon"; return@add }
-
-            daemon.onStatus = { op, idx ->
-                runOnUiThread {
-                    when (op) {
-                        'D' -> OverlayService.pressed.add(idx)
-                        'U' -> OverlayService.pressed.remove(idx)
-                        'R' -> status.text = "daemon siap — buka game"
-                        'E' -> status.text = if (idx == 1) "touchscreen tidak ditemukan"
-                                              else "keyboard tidak ditemukan"
-                    }
-                    OverlayService.view?.postInvalidate()
+            runCatching {
+                if (!Shizuku.pingBinder()) { st.text = "Shizuku belum jalan"; return@runCatching }
+                val layout = LayoutStore.load(this)
+                if ((layout.optJSONArray("buttons")?.length() ?: 0) == 0) {
+                    st.text = "layout masih kosong"; return@runCatching
                 }
-            }
-            OverlayService.buttons = layout.optJSONArray("buttons")
-            startForegroundService(Intent(this, OverlayService::class.java))
-            daemon.start(layout)
+                if (!d.install()) { st.text = "gagal pasang daemon"; return@runCatching }
+
+                d.onStatus = { op, idx ->
+                    runOnUiThread {
+                        when (op) {
+                            'D' -> OverlayService.pressed.add(idx)
+                            'U' -> OverlayService.pressed.remove(idx)
+                            'R' -> st.text = "daemon siap"
+                            'E' -> st.text = if (idx == 1) "touchscreen tidak ditemukan"
+                                             else "keyboard tidak ditemukan"
+                        }
+                        OverlayService.view?.postInvalidate()
+                    }
+                }
+                OverlayService.buttons = layout.optJSONArray("buttons")
+                startForegroundService(Intent(this, OverlayService::class.java))
+                d.start(layout)
+            }.onFailure { showCrash("mulai", it) }
         }
 
         add("Stop") {
-            daemon.stop()
+            runCatching { daemon?.stop() }
             stopService(Intent(this, OverlayService::class.java))
-            status.text = "berhenti"
+            st.text = "berhenti"
         }
 
-        add("Debug / kalibrasi") { startActivity(Intent(this, DebugActivity::class.java)) }
+        add("Debug / kalibrasi") {
+            runCatching { startActivity(Intent(this, DebugActivity::class.java)) }
+                .onFailure { showCrash("debug", it) }
+        }
 
-        root.addView(status)
-        setContentView(root)
+        root.addView(st)
+        setContentView(ScrollView(this).apply { addView(root) })
     }
 
     override fun onDestroy() {
-        daemon.stop()
+        runCatching { daemon?.stop() }
         super.onDestroy()
     }
 }
