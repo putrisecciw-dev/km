@@ -12,9 +12,9 @@ android {
         applicationId = "com.kamu.km"
         minSdk = 30
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        versionCode = 4
+        versionName = "1.3"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
 
     externalNativeBuild {
