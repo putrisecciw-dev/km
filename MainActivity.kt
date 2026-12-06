@@ -36,9 +36,9 @@ class MainActivity : Activity() {
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             runCatching {
-                val f = File(getExternalFilesDir(null) ?: filesDir, "crash.txt")
-                f.writeText("${BuildConfig.VERSION_NAME} / API ${Build.VERSION.SDK_INT}\n" +
-                    Log.getStackTraceString(e))
+                File(getExternalFilesDir(null) ?: filesDir, "crash.txt")
+                    .writeText("${BuildConfig.VERSION_NAME} API ${Build.VERSION.SDK_INT}\n" +
+                        Log.getStackTraceString(e))
             }
             prev?.uncaughtException(t, e)
         }
@@ -47,13 +47,10 @@ class MainActivity : Activity() {
     private fun showCrash(where: String, e: Throwable) {
         val trace = "GAGAL di $where\n\n" + Log.getStackTraceString(e)
         val tv = TextView(this).apply {
-            setTextColor(0xFFFF6E6E.toInt())
-            textSize = 11f
-            text = trace
+            setTextColor(0xFFFF6E6E.toInt()); textSize = 11f; text = trace
         }
         val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(32, 96, 32, 32)
+            orientation = LinearLayout.VERTICAL; setPadding(32, 96, 32, 32)
         }
         root.addView(tv, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(Button(this).apply {
@@ -71,14 +68,15 @@ class MainActivity : Activity() {
         daemon = d
 
         val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 96, 48, 48)
+            orientation = LinearLayout.VERTICAL; setPadding(48, 96, 48, 48)
         }
         val st = TextView(this).apply {
-            setTextColor(0xFF35F0C0.toInt())
-            textSize = 13f
-            text = "versi ${BuildConfig.VERSION_NAME} • API ${Build.VERSION.SDK_INT}\n" +
-                   "1) izin  2) layout  3) mulai"
+            setTextColor(0xFF35F0C0.toInt()); textSize = 12f
+            text = "versi ${BuildConfig.VERSION_NAME} • API ${Build.VERSION.SDK_INT} • " +
+                   "ABI ${Build.SUPPORTED_ABIS[0]}\n" +
+                   "lib native: ${File(applicationInfo.nativeLibraryDir, "libkmd.so").exists()}\n" +
+                   "overlay: ${Settings.canDrawOverlays(this)}\n" +
+                   "Shizuku: ${runCatching { Shizuku.pingBinder() }.getOrDefault(false)}"
         }
         status = st
 
@@ -97,7 +95,7 @@ class MainActivity : Activity() {
                     return@runCatching
                 }
                 if (Shizuku.checkSelfPermission() != 0) Shizuku.requestPermission(0)
-                st.text = "izin diproses"
+                st.text = "izin diproses, buka lagi setelah selesai"
             }.onFailure { showCrash("izin", it) }
         }
 
@@ -111,11 +109,13 @@ class MainActivity : Activity() {
         add("3. Mulai") {
             runCatching {
                 if (!Shizuku.pingBinder()) { st.text = "Shizuku belum jalan"; return@runCatching }
+                if (Shizuku.checkSelfPermission() != 0) { st.text = "izin Shizuku belum diberikan"; return@runCatching }
                 val layout = LayoutStore.load(this)
                 if ((layout.optJSONArray("buttons")?.length() ?: 0) == 0) {
                     st.text = "layout masih kosong"; return@runCatching
                 }
-                if (!d.install()) { st.text = "gagal pasang daemon"; return@runCatching }
+                val err = d.install()
+                if (err != null) { st.text = err; return@runCatching }
 
                 d.onStatus = { op, idx ->
                     runOnUiThread {
